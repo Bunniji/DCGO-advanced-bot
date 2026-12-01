@@ -691,6 +691,30 @@ public class SelectCardEffect : MonoBehaviourPunCallbacks
                 }
             }
 
+            // praca-v1.3: the selection of a seat without a provider (the built-in bot, a human)
+            // goes into the decision stream as the single picks a provider would have made.
+            if (DecisionRouter.ShouldObserve(_selectPlayer))
+            {
+                List<CardSource> observedCandidates = new List<CardSource>();
+
+                foreach (CardSource observedCard in RootCardList())
+                {
+                    if (CanSelectCard(observedCard))
+                    {
+                        observedCandidates.Add(observedCard);
+                    }
+                }
+
+                DecisionRouter.ObserveSequence(
+                    _selectPlayer, DecisionKind.SelectCard, "select_card:" + _mode,
+                    _cardEffect != null && _cardEffect.EffectSourceCard != null ? _cardEffect.EffectSourceCard.CardID : null,
+                    _cardEffect != null ? _cardEffect.EffectName : null,
+                    observedCandidates, _maxCount, _canNoSelect != null && _canNoSelect(), _canEndNotMax,
+                    _canTargetCondition_ByPreSelecetedList, _canEndSelectCondition,
+                    DecisionRouter.CardOption,
+                    cardSelection != null && cardSelection.CardIDList != null ? _targetCards : new List<CardSource>());
+            }
+
             yield return new WaitUntil(() => _selectPlayer.HasPlayerSelection());
 
             CardSelection indiciesSelection = _selectPlayer.DequeuePlayerSelection<CardSelection>();

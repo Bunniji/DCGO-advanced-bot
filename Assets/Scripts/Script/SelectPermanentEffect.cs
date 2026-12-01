@@ -780,6 +780,33 @@ public class SelectPermanentEffect : MonoBehaviourPunCallbacks
                 }
             }
 
+            // praca-v1.3: the selection of a seat without a provider (the built-in bot, a human)
+            // goes into the decision stream as the single picks a provider would have made.
+            if (DecisionRouter.ShouldObserve(_selectPlayer))
+            {
+                List<Permanent> observedCandidates = new List<Permanent>();
+
+                foreach (Player observedOwner in GManager.instance.turnStateMachine.gameContext.Players_ForTurnPlayer)
+                {
+                    foreach (Permanent observedUnit in observedOwner.GetFieldPermanents())
+                    {
+                        if (observedUnit != null && observedUnit.TopCard != null && _canTargetCondition(observedUnit))
+                        {
+                            observedCandidates.Add(observedUnit);
+                        }
+                    }
+                }
+
+                DecisionRouter.ObserveSequence(
+                    _selectPlayer, DecisionKind.SelectPermanent, _decisionContext ?? "select_permanent",
+                    _cardEffect != null && _cardEffect.EffectSourceCard != null ? _cardEffect.EffectSourceCard.CardID : null,
+                    _cardEffect != null ? _cardEffect.EffectName : null,
+                    observedCandidates, _maxCount, _canNoSelect, _canEndNotMax,
+                    _canTargetCondition_ByPreSelecetedList, _canEndSelectCondition,
+                    DecisionRouter.PermanentOption,
+                    permanentSelection == null || _noSelect ? new List<Permanent>() : _targetPermanents);
+            }
+
             #region reset
             foreach (Player player in GManager.instance.turnStateMachine.gameContext.Players)
             {

@@ -82,6 +82,20 @@ public sealed class RemoteDecisionProvider : IDecisionProvider
         SendNotification(w.Close());
     }
 
+    /// <summary>
+    /// One event of the decision stream (praca-v1.3): a DecisionLog line - the start, every
+    /// decision of either seat with the state before it, the end. The agent replays the game in
+    /// dcg_core from these events and searches in that replay. Acknowledged like every other
+    /// notification, so the next question cannot read this answer.
+    /// </summary>
+    public void Observe(string eventJson)
+    {
+        var w = new BridgeJson.Writer();
+        w.Str("type", "observe");
+        w.Raw("event", eventJson);
+        SendNotification(w.Close());
+    }
+
     public void Close()
     {
         CancelChoose();
@@ -206,6 +220,11 @@ public sealed class RemoteDecisionProvider : IDecisionProvider
             w.Num("max_picks", request.MaxPicks);
         }
         w.Array("options", options);
+
+        // praca-v1.3: the state the question is asked in, in the same form as in the decision
+        // stream, so that the agent's replay can check it is at this very point before searching.
+        w.Str("state", GameStateHash.Describe());
+        w.Str("rng", GameRandom.StateHex());
 
         // The observation goes with every request rather than being cached on the far side:
         // effects mutate the board between two decisions inside one turn, so a cached view

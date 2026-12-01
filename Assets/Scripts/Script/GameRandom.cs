@@ -82,6 +82,17 @@ public static class GameRandom
         return Range(0f, 1f) <= p;
     }
 
+    /// <summary>
+    /// The current state as four hex words "s0,s1,s2,s3" (praca-v1.3). Reading it draws
+    /// nothing. The decision stream carries it so that dcg_core, replaying the game alongside
+    /// DCGO, can follow the draws the built-in bot makes for its own choices (e.g. its
+    /// mulligan coin flip, which comes before the reshuffle).
+    /// </summary>
+    public static string StateHex()
+    {
+        return s0.ToString("x16") + "," + s1.ToString("x16") + "," + s2.ToString("x16") + "," + s3.ToString("x16");
+    }
+
     // --- Internal: Xoshiro256** ---
 
     private static ulong NextState()

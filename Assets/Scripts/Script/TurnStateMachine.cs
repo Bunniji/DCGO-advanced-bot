@@ -508,6 +508,9 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
             ValueSelection valueSeletion = player.DequeuePlayerSelection<ValueSelection>();
             _isRedraw = valueSeletion != null ? valueSeletion.ValueAsBool() : false;
 
+            // praca-v1.3: the mulligan of a seat without a provider goes into the decision stream.
+            DecisionRouter.ObserveBool(player, DecisionKind.Mulligan, "mulligan", new List<bool>() { false, true }, _isRedraw);
+
             GManager.instance.selectCardPanel.CloseSelectCardPanel();
 
             GManager.instance.commandText.CloseCommandText();
@@ -862,6 +865,10 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
             yield return new WaitWhile(() => !gameContext.TurnPlayer.HasPlayerSelection() && gameContext.TurnPhase == GameContext.phase.Breeding);
             ValueSelection breedSelection = gameContext.TurnPlayer.DequeuePlayerSelection<ValueSelection>();
             doAction_BreedingPhase = breedSelection != null ? breedSelection.ValueAsBool() : false;
+
+            // praca-v1.3: the breeding choice of a seat without a provider goes into the decision stream.
+            DecisionRouter.ObserveBool(gameContext.TurnPlayer, DecisionKind.Breeding, "breeding_hatch",
+                new List<bool>() { true, false }, doAction_BreedingPhase);
 
             GManager.instance.hideCannotSelectObject.Close();
             gameContext.TurnPlayer.OffHatchObject();
@@ -1239,6 +1246,8 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
 
                     if (PlayCard == null && UseCardEffect == null && UseCardEffect == null && AttackingPermanent == null)
                     {
+                        // praca-v1.3: "pass" of a seat without a provider, before the turn ends.
+                        DecisionRouter.ObserveMainPhasePass(this, gameContext.TurnPlayer);
                         yield return ContinuousController.instance.StartCoroutine(GManager.instance.autoProcessing.EndTurnProcess());
                     }
                 }
@@ -1259,6 +1268,7 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
                 {
                     if (gameContext.TurnPlayer.isYou && GManager.instance.isAuto && GManager.instance.IsAI)
                     {
+                        DecisionRouter.ObserveMainPhasePass(this, gameContext.TurnPlayer);
                         yield return ContinuousController.instance.StartCoroutine(GManager.instance.autoProcessing.EndTurnProcess());
                     }
                 }
@@ -1270,6 +1280,11 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
                     goto EndMainPhase;
                 }
             }
+
+            // praca-v1.3: the main-phase choice of a seat without a provider (the built-in bot, a
+            // human) goes into the decision stream, before it is carried out.
+            DecisionRouter.ObserveMainPhase(this, gameContext.TurnPlayer, PlayCard, TargetFrameID,
+                AttackingPermanent, DefendingPermanent, UseCardEffect != null);
 
             ResetUI();
             #endregion
@@ -3493,6 +3508,8 @@ public class TurnStateMachine : MonoBehaviourPunCallbacks
     {
         if (gameContext.TurnPhase == GameContext.phase.Main)
         {
+            // praca-v1.3: a pass from the interface; a provider's queued pass is reported by the router.
+            DecisionRouter.ObserveMainPhasePass(this, gameContext.TurnPlayer);
             ResetUI();
             ContinuousController.instance.StartCoroutine(GManager.instance.autoProcessing.EndTurnProcess());
         }

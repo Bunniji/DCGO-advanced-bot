@@ -36,6 +36,9 @@ public static class DecisionBridge
     {
         if (!DecisionRouter.AnyRegistered)
         {
+            // praca-v1.3: a game without providers can still have a decision log (the built-in
+            // bot's decisions are in it since v1.3), and the log needs its "end".
+            DecisionLog.EndGame(winnerPlayerId, reason);
             return;
         }
 

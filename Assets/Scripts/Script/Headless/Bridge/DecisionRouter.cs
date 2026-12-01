@@ -274,7 +274,7 @@ public static class DecisionRouter
 
             // The state is captured when the question is asked, not when the answer arrives:
             // the replay compares the model's state at the same point.
-            _pendingState = DecisionLog.Enabled ? GameStateHash.Describe() : null;
+            _pendingState = DecisionLog.Active ? GameStateHash.Describe() : null;
 
             provider.BeginChoose(_pendingRequest);
 
@@ -352,7 +352,7 @@ public static class DecisionRouter
             MaxPicks = maxPicks
         };
 
-        string stateBefore = DecisionLog.Enabled ? GameStateHash.Describe() : null;
+        string stateBefore = DecisionLog.Active ? GameStateHash.Describe() : null;
 
         if (options.Count == 1)
         {
@@ -699,6 +699,357 @@ public static class DecisionRouter
 
         option.ZoneIndex = index;
         return option;
+    }
+
+    #endregion
+
+    #region decisions of seats without a provider (praca-v1.3)
+
+    /// <summary>
+    /// True when a remote provider is registered. Each one replays the game in dcg_core
+    /// alongside DCGO and needs every decision of both seats, not just its own.
+    /// </summary>
+    public static bool HasObservers
+    {
+        get { return _providers[0] is RemoteDecisionProvider || _providers[1] is RemoteDecisionProvider; }
+    }
+
+    /// <summary>Sends one event of the decision stream (a DecisionLog line) to every remote provider.</summary>
+    public static void Broadcast(string eventJson)
+    {
+        var remote0 = _providers[0] as RemoteDecisionProvider;
+        var remote1 = _providers[1] as RemoteDecisionProvider;
+
+        if (remote0 != null)
+        {
+            remote0.Observe(eventJson);
+        }
+
+        if (remote1 != null && !ReferenceEquals(remote1, remote0))
+        {
+            remote1.Observe(eventJson);
+        }
+    }
+
+    /// <summary>
+    /// Whether a choice of <paramref name="seat"/> made outside the bridge goes into the decision
+    /// stream. A seat with a provider is reported by Choose / PollMainPhase themselves; with the
+    /// stream off nothing is computed at all, so the built-in bot runs exactly as before.
+    /// </summary>
+    public static bool ShouldObserve(Player seat)
+    {
+        return seat != null && !HasProvider(seat) && DecisionLog.Active;
+    }
+
+    /// <summary>A yes / no choice of a seat without a provider, as ChooseBool would have asked it.</summary>
+    public static void ObserveBool(Player seat, DecisionKind kind, string context, List<bool> values, bool chosen,
+                                   string sourceCardId = null, string effectName = null)
+    {
+        if (!ShouldObserve(seat) || values == null || values.Count == 0)
+        {
+            return;
+        }
+
+        var options = new List<DecisionOption>(values.Count);
+
+        foreach (bool value in values)
+        {
+            options.Add(new DecisionOption
+            {
+                Kind = "value",
+                Value = value ? 1 : 0,
+                Label = value ? "yes" : "no",
+                OwnerPlayerId = seat.PlayerID
+            });
+        }
+
+        Report(kind, seat, options, values.IndexOf(chosen), context, sourceCardId, effectName, 0, 1,
+               GameStateHash.Describe(), false);
+    }
+
+    /// <summary>One option out of a list, as Choose would have asked it.</summary>
+    public static void ObserveChoice(DecisionKind kind, Player seat, List<DecisionOption> options, string context,
+                                     int chosen, string sourceCardId = null, string effectName = null)
+    {
+        if (!ShouldObserve(seat) || options == null || options.Count == 0)
+        {
+            return;
+        }
+
+        Report(kind, seat, options, chosen, context, sourceCardId, effectName, 0, 1, GameStateHash.Describe(), false);
+    }
+
+    /// <summary>
+    /// A finished selection of a seat without a provider, written as the single picks
+    /// ChooseSequence would have asked for: the same candidates, "decline" / "end" where the
+    /// effect allows them, and forced steps where only one option is left. The picks are tried
+    /// in the order given, then in the other orders (a set of at most four); a set that no
+    /// order of single picks produces is reported as unobservable.
+    /// </summary>
+    public static void ObserveSequence<T>(Player seat, DecisionKind kind, string context,
+                                          string sourceCardId, string effectName,
+                                          List<T> candidates, int maxCount,
+                                          bool canNoSelect, bool canEndNotMax,
+                                          Func<List<T>, T, bool> canAddToPicked,
+                                          Func<List<T>, bool> canEnd,
+                                          Func<T, DecisionOption> describe,
+                                          List<T> picked) where T : class
+    {
+        if (!ShouldObserve(seat) || candidates == null || candidates.Count == 0 || maxCount <= 0)
+        {
+            return;
+        }
+
+        string state = GameStateHash.Describe();
+        List<T> chosen = picked ?? new List<T>();
+
+        foreach (List<T> order in Orders(chosen))
+        {
+            var steps = new List<KeyValuePair<List<DecisionOption>, int>>();
+
+            if (TrySequence(order, candidates, maxCount, canNoSelect, canEndNotMax, canAddToPicked, canEnd,
+                            describe, seat, steps))
+            {
+                for (int i = 0; i < steps.Count; i++)
+                {
+                    Report(kind, seat, steps[i].Key, steps[i].Value, context, sourceCardId, effectName,
+                           Math.Min(i, order.Count), maxCount, state, false);
+                }
+
+                return;
+            }
+        }
+
+        DecisionLog.Unobservable(seat, kind + "/" + context, state);
+    }
+
+    /// <summary>Replays ChooseSequence with the answers known; false if they are not a legal sequence.</summary>
+    static bool TrySequence<T>(List<T> order, List<T> candidates, int maxCount, bool canNoSelect, bool canEndNotMax,
+                               Func<List<T>, T, bool> canAddToPicked, Func<List<T>, bool> canEnd,
+                               Func<T, DecisionOption> describe, Player seat,
+                               List<KeyValuePair<List<DecisionOption>, int>> steps) where T : class
+    {
+        var chosen = new List<T>();
+        int next = 0;
+
+        while (chosen.Count < maxCount)
+        {
+            var remaining = new List<T>();
+
+            foreach (T candidate in candidates)
+            {
+                if (candidate == null || chosen.Contains(candidate))
+                {
+                    continue;
+                }
+
+                if (canAddToPicked != null && !canAddToPicked(chosen, candidate))
+                {
+                    continue;
+                }
+
+                remaining.Add(candidate);
+            }
+
+            if (remaining.Count == 0)
+            {
+                break;
+            }
+
+            bool legalEnd = canEnd == null || canEnd(chosen);
+            bool mayStop = chosen.Count == 0
+                ? canNoSelect || (canEndNotMax && legalEnd)
+                : canEndNotMax && legalEnd;
+
+            var options = new List<DecisionOption>(remaining.Count + 1);
+
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                DecisionOption option = describe(remaining[i]);
+                option.CardIndex = i;
+                options.Add(option);
+            }
+
+            if (mayStop)
+            {
+                options.Add(new DecisionOption
+                {
+                    Kind = chosen.Count == 0 ? "decline" : "end",
+                    Label = chosen.Count == 0 ? "select nothing" : "done",
+                    OwnerPlayerId = seat.PlayerID
+                });
+            }
+
+            if (next < order.Count)
+            {
+                int index = remaining.IndexOf(order[next]);
+
+                if (index < 0)
+                {
+                    return false;
+                }
+
+                steps.Add(new KeyValuePair<List<DecisionOption>, int>(options, index));
+                chosen.Add(order[next]);
+                next++;
+                continue;
+            }
+
+            // Every pick is made, yet the loop would ask again: the selection stopped here.
+            if (!mayStop)
+            {
+                return false;
+            }
+
+            steps.Add(new KeyValuePair<List<DecisionOption>, int>(options, remaining.Count));
+            break;
+        }
+
+        return next == order.Count && steps.Count > 0;
+    }
+
+    /// <summary>The given order first, then the other permutations (only for at most four picks).</summary>
+    static IEnumerable<List<T>> Orders<T>(List<T> items)
+    {
+        yield return new List<T>(items);
+
+        if (items.Count < 2 || items.Count > 4)
+        {
+            yield break;
+        }
+
+        foreach (List<T> permutation in Permutations(items, 0))
+        {
+            bool same = true;
+
+            for (int i = 0; i < items.Count && same; i++)
+            {
+                same = ReferenceEquals(permutation[i], items[i]);
+            }
+
+            if (!same)
+            {
+                yield return permutation;
+            }
+        }
+    }
+
+    static IEnumerable<List<T>> Permutations<T>(List<T> items, int start)
+    {
+        if (start >= items.Count - 1)
+        {
+            yield return new List<T>(items);
+            yield break;
+        }
+
+        for (int i = start; i < items.Count; i++)
+        {
+            var swapped = new List<T>(items);
+            T held = swapped[start];
+            swapped[start] = swapped[i];
+            swapped[i] = held;
+
+            foreach (List<T> permutation in Permutations(swapped, start + 1))
+            {
+                yield return permutation;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The main-phase choice of a seat without a provider, as an index into the same option
+    /// list a provider gets (LegalActionGenerator). <paramref name="activation"/>: an activated
+    /// effect, which the ST-1/ST-2 pool does not have - reported as unobservable.
+    /// </summary>
+    public static void ObserveMainPhase(TurnStateMachine tsm, Player seat, CardSource playCard, int targetFrameId,
+                                        Permanent attacker, Permanent defender, bool activation)
+    {
+        if (!ShouldObserve(seat) || tsm == null || tsm.gameContext == null)
+        {
+            return;
+        }
+
+        string state = GameStateHash.Describe();
+        List<DecisionOption> options = LegalActionGenerator.MainPhase(tsm);
+        int index = -1;
+
+        if (activation)
+        {
+            index = -1;
+        }
+        else if (attacker != null)
+        {
+            Player enemy = tsm.gameContext.NonTurnPlayer;
+            int a = seat.GetFieldPermanents().IndexOf(attacker);
+            int d = defender == null ? -1 : (enemy != null ? enemy.GetFieldPermanents().IndexOf(defender) : -2);
+            index = options.FindIndex(o => o.Kind == "attack" && o.AttackerIndex == a && o.DefenderIndex == d);
+        }
+        else if (playCard != null)
+        {
+            int cardIndex = tsm.gameContext.ActiveCardList.IndexOf(playCard);
+            FieldCardFrame frame = null;
+
+            foreach (FieldCardFrame candidate in seat.fieldCardFrames)
+            {
+                if (candidate != null && candidate.FrameID == targetFrameId)
+                {
+                    frame = candidate;
+                    break;
+                }
+            }
+
+            // A permanent onto an occupied frame is a digivolution; onto an empty one, or an
+            // Option (no frame), it is a play - the generator offers one "play" per card.
+            bool digivolve = playCard.IsPermanent && frame != null && !frame.IsEmptyFrame();
+            index = options.FindIndex(o => o.CardIndex == cardIndex
+                                           && (digivolve ? o.Kind == "digivolve" && o.TargetFrameId == targetFrameId
+                                                         : o.Kind == "play"));
+        }
+
+        Report(DecisionKind.MainPhase, seat, options, index, "main_phase", null, null, 0, 1, state, true);
+    }
+
+    /// <summary>The end of the main phase by a seat without a provider ("pass").</summary>
+    public static void ObserveMainPhasePass(TurnStateMachine tsm, Player seat)
+    {
+        if (!ShouldObserve(seat) || tsm == null || tsm.gameContext == null)
+        {
+            return;
+        }
+
+        string state = GameStateHash.Describe();
+        List<DecisionOption> options = LegalActionGenerator.MainPhase(tsm);
+        Report(DecisionKind.MainPhase, seat, options, options.FindIndex(o => o.Kind == "pass"), "main_phase",
+               null, null, 0, 1, state, true);
+    }
+
+    /// <summary>
+    /// Into the decision stream with "by": "dcgo". One option is "forced", as in Choose - except
+    /// in the main phase, which PollMainPhase asks even with Pass alone.
+    /// </summary>
+    static void Report(DecisionKind kind, Player seat, List<DecisionOption> options, int chosen, string context,
+                       string sourceCardId, string effectName, int pickedSoFar, int maxPicks, string state,
+                       bool mainPhase)
+    {
+        var request = new DecisionRequest
+        {
+            Kind = kind,
+            Seat = seat,
+            Options = options,
+            Context = context ?? "",
+            SourceCardId = sourceCardId,
+            EffectName = effectName,
+            PickedSoFar = pickedSoFar,
+            MaxPicks = maxPicks
+        };
+
+        if (options == null || chosen < 0 || chosen >= options.Count)
+        {
+            DecisionLog.Unobservable(seat, kind + "/" + context, state);
+            return;
+        }
+
+        DecisionLog.Decision(options.Count == 1 && !mainPhase ? "forced" : "decision", request, chosen, state, "dcgo");
     }
 
     #endregion

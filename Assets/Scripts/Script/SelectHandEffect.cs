@@ -631,6 +631,30 @@ public class SelectHandEffect : MonoBehaviourPunCallbacks
                 }
             }
 
+            // praca-v1.3: the selection of a seat without a provider (the built-in bot, a human)
+            // goes into the decision stream as the single picks a provider would have made.
+            if (DecisionRouter.ShouldObserve(_selectPlayer))
+            {
+                List<CardSource> observedCandidates = new List<CardSource>();
+
+                foreach (CardSource observedCard in _selectPlayer.HandCards)
+                {
+                    if (_canTargetCondition(observedCard))
+                    {
+                        observedCandidates.Add(observedCard);
+                    }
+                }
+
+                DecisionRouter.ObserveSequence(
+                    _selectPlayer, DecisionKind.SelectCard, "select_hand",
+                    _cardEffect != null && _cardEffect.EffectSourceCard != null ? _cardEffect.EffectSourceCard.CardID : null,
+                    _cardEffect != null ? _cardEffect.EffectName : null,
+                    observedCandidates, _maxCount, _canNoSelect, _canEndNotMax,
+                    _canTargetCondition_ByPreSelecetedList, _canEndSelectCondition,
+                    DecisionRouter.CardOption,
+                    cardSeletion == null || _noSelect ? new List<CardSource>() : _targetCards);
+            }
+
             #region Reset
             foreach (Player player in GManager.instance.turnStateMachine.gameContext.Players)
             {

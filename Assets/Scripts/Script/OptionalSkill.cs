@@ -132,6 +132,11 @@ public class OptionalSkill : MonoBehaviourPunCallbacks
         ValueSelection valueSelection = player.DequeuePlayerSelection<ValueSelection>();
         _useOptional = valueSelection != null ? valueSelection.ValueAsBool() : false;
 
+        // praca-v1.3: the choice of a seat without a provider goes into the decision stream.
+        DecisionRouter.ObserveBool(player, DecisionKind.SelectBool, "optional_skill", new List<bool>() { true, false },
+            _useOptional, cardEffect.EffectSourceCard != null ? cardEffect.EffectSourceCard.CardID : null,
+            cardEffect.EffectName);
+
         GManager.instance.selectCommandPanel.Off();
 
         GManager.instance.BackButton.CloseSelectCommandButton();

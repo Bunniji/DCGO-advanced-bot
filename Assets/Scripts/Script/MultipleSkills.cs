@@ -340,6 +340,13 @@ public class MultipleSkills : MonoBehaviourPunCallbacks
                     ValueSelection valueSelection = player.DequeuePlayerSelection<ValueSelection>();
                     _skillIndex = valueSelection != null ? valueSelection.ValueAsInt() : 0;
 
+                    // praca-v1.3: the order chosen by a seat without a provider goes into the decision stream.
+                    if (DecisionRouter.ShouldObserve(player))
+                    {
+                        DecisionRouter.ObserveChoice(DecisionKind.SelectSkill, player,
+                            SkillOptions(player, skillInfos_active), "effect_order", _skillIndex);
+                    }
+
                     GManager.instance.commandText.CloseCommandText();
                     yield return new WaitWhile(() => GManager.instance.commandText.gameObject.activeSelf);
 

@@ -14,11 +14,19 @@ using UnityEngine;
 /// description from GameStateHash, taken BEFORE each decision - step by step. The first
 /// mismatch points at the action whose resolution differs between the two engines.
 ///
-/// "state" contains hidden information (deck order, security). The log is a verification
-/// tool and must never be shown to an agent.
+/// Since praca-v1.3 the same lines also form the decision stream: every event goes to each
+/// remote provider ("observe"), which replays the game in dcg_core alongside DCGO, so that
+/// the agent decides in exactly the state the measurements were taken in - including in the
+/// middle of an effect's resolution. The decisions of a seat without a provider (the
+/// built-in bot, a human) are in the stream too ("by": "dcgo"), and each event carries the
+/// GameRandom state ("rng"), because the bot draws from it for its own choices.
 ///
-/// Off unless -decision-log is given. Writing does not touch GameRandom, so a logged game
-/// plays exactly like an unlogged one.
+/// "state" contains hidden information (deck order, security). The agent behind a remote
+/// provider determinizes from its own information set (dcg_core, test_bez_podgladania), as
+/// it does in every measurement in the model.
+///
+/// Off unless -decision-log is given or a remote provider is registered. Writing and
+/// streaming do not touch GameRandom, so an observed game plays exactly like an unobserved one.
 /// </summary>
 public static class DecisionLog
 {
@@ -28,14 +36,21 @@ public static class DecisionLog
     static long _seed;
     static int _step;
 
+    /// <summary>The file log (-decision-log).</summary>
     public static bool Enabled
     {
         get { return !string.IsNullOrEmpty(HeadlessConfig.DecisionLogPath); }
     }
 
+    /// <summary>The file log or the stream to remote providers (praca-v1.3).</summary>
+    public static bool Active
+    {
+        get { return Enabled || DecisionRouter.HasObservers; }
+    }
+
     public static void BeginGame(GameContext ctx)
     {
-        if (!Enabled)
+        if (!Active)
         {
             return;
         }
@@ -52,13 +67,18 @@ public static class DecisionLog
         w.Str("provider0", HeadlessConfig.Provider0);
         w.Str("provider1", HeadlessConfig.Provider1);
         w.Str("state", GameStateHash.Describe());
-        Write(w.Close());
+        Emit(w.Close());
     }
 
-    /// <summary><paramref name="evt"/>: "decision", "forced" or "declined" (chosen = -1).</summary>
-    public static void Decision(string evt, DecisionRequest request, int chosen, string stateBefore)
+    /// <summary>
+    /// <paramref name="evt"/>: "decision", "forced" or "declined" (chosen = -1).
+    /// <paramref name="by"/>: "provider" for a seat with a provider, "dcgo" for a decision DCGO
+    /// took itself for a seat without one (DecisionRouter.Observe*).
+    /// </summary>
+    public static void Decision(string evt, DecisionRequest request, int chosen, string stateBefore,
+                                string by = "provider")
     {
-        if (!Enabled || request == null)
+        if (!Active || request == null)
         {
             return;
         }
@@ -87,14 +107,16 @@ public static class DecisionLog
         }
         w.Array("options", options);
         w.Num("chosen", chosen);
+        w.Str("by", by ?? "provider");
+        w.Str("rng", GameRandom.StateHex());
         w.Str("state", stateBefore ?? GameStateHash.Describe());
-        Write(w.Close());
+        Emit(w.Close());
     }
 
     /// <summary>A decision of a bridged seat that DCGO took without asking (DecisionRouter.CountUnrouted).</summary>
     public static void Unrouted(Player seat, string kind)
     {
-        if (!Enabled)
+        if (!Active)
         {
             return;
         }
@@ -103,13 +125,35 @@ public static class DecisionLog
         w.Num("step", _step++);
         w.Num("seat", seat != null ? seat.PlayerID : -1);
         w.Str("kind", kind ?? "");
+        w.Str("rng", GameRandom.StateHex());
         w.Str("state", GameStateHash.Describe());
-        Write(w.Close());
+        Emit(w.Close());
+    }
+
+    /// <summary>
+    /// A decision of a seat without a provider that cannot be written as the questions a
+    /// provider would have been asked (praca-v1.3). A replay of the game has to stop here.
+    /// </summary>
+    public static void Unobservable(Player seat, string what, string state)
+    {
+        if (!Active)
+        {
+            return;
+        }
+
+        var w = Header("unobservable");
+        w.Num("step", _step++);
+        w.Num("seat", seat != null ? seat.PlayerID : -1);
+        w.Str("kind", what ?? "");
+        w.Str("by", "dcgo");
+        w.Str("rng", GameRandom.StateHex());
+        w.Str("state", state ?? GameStateHash.Describe());
+        Emit(w.Close());
     }
 
     public static void EndGame(int winnerPlayerId, string reason)
     {
-        if (!Enabled)
+        if (!Active)
         {
             return;
         }
@@ -121,7 +165,7 @@ public static class DecisionLog
             ? GManager.instance.turnStateMachine.TurnCount : -1;
         w.Num("turns", turns);
         w.Str("state", GameStateHash.Describe());
-        Write(w.Close());
+        Emit(w.Close());
     }
 
     static BridgeJson.Writer Header(string evt)
@@ -131,6 +175,17 @@ public static class DecisionLog
         w.Num("seed", _seed);
         w.Str("event", evt);
         return w;
+    }
+
+    /// <summary>To the file log (if on) and to every remote provider (praca-v1.3).</summary>
+    static void Emit(string line)
+    {
+        if (Enabled)
+        {
+            Write(line);
+        }
+
+        DecisionRouter.Broadcast(line);
     }
 
     static void Write(string line)
